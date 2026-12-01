@@ -309,7 +309,18 @@ public struct FloatingPreviewView: View {
                 .disabled(controller.currentText.isEmpty)
                 .help("クリップボードにコピー")
 
-                Spacer()
+                Spacer(minLength: 4)
+
+                // 録音中・一時停止中のライブウェーブフォーム（下部中央スペース）
+                if controller.phase == .liveRecording || controller.phase == .paused {
+                    LiveWaveformView(
+                        isMicReady: controller.isMicReady,
+                        isPaused: controller.phase == .paused,
+                        thresholdDB: settings.audioThresholdDB
+                    )
+                }
+
+                Spacer(minLength: 4)
 
                 // 挿入実行ボタン または AI送信ボタン
                 Button {
@@ -371,6 +382,128 @@ public struct FloatingPreviewView: View {
                 )
         )
         .padding(10)
+    }
+}
+
+/// 録音中のリアルタイム音声レベルを中央から左右対称に視覚化するコンパクト・ウェーブフォーム
+/// 音量ステータス連動カラー: 小声(聞き取りにくい) = 白 / 十分 = 青 / 大音量(音割れ付近) = 赤
+@MainActor
+private struct LiveWaveformView: View {
+    @ObservedObject private var monitor = AudioWaveformMonitor.shared
+    let isMicReady: Bool
+    let isPaused: Bool
+    let thresholdDB: Float
+
+    private let halfBarCount: Int = 10
+
+    /// 最新サンプルを中央に配置し、左右対称（計20本）に広がるバー配列を生成
+    private var symmetricBars: [(sample: WaveformSample, taper: CGFloat)] {
+        let recent = Array(monitor.samples.suffix(halfBarCount))
+        let count = recent.count
+        guard count > 0 else { return [] }
+
+        let denom = max(1, count - 1)
+        // 左側: 外側(古) ➔ 中央(新)
+        let left: [(WaveformSample, CGFloat)] = recent.enumerated().map { idx, sample in
+            let distanceFromCenter = (count - 1) - idx
+            let taper = CGFloat(1.0 - 0.35 * (Double(distanceFromCenter) / Double(denom)))
+            return (sample, taper)
+        }
+        // 右側: 中央(新) ➔ 外側(古)
+        let right: [(WaveformSample, CGFloat)] = recent.reversed().enumerated().map { idx, sample in
+            let distanceFromCenter = idx
+            let taper = CGFloat(1.0 - 0.35 * (Double(distanceFromCenter) / Double(denom)))
+            return (sample, taper)
+        }
+        return left + right
+    }
+
+    private var statusText: String {
+        if isPaused { return "停止中" }
+        if !isMicReady { return "準備中" }
+        switch monitor.currentStatus {
+        case .idle: return "待機中"
+        case .tooQuiet: return "小声"
+        case .sufficient: return "十分"
+        case .clipping: return "大音量"
+        }
+    }
+
+    private var statusColor: Color {
+        if isPaused { return .secondary }
+        if !isMicReady { return .secondary }
+        switch monitor.currentStatus {
+        case .idle: return .secondary.opacity(0.8)
+        case .tooQuiet: return .white
+        case .sufficient: return .blue
+        case .clipping: return .red
+        }
+    }
+
+    private var borderColor: Color {
+        if isPaused || !isMicReady { return Color.primary.opacity(0.08) }
+        switch monitor.currentStatus {
+        case .tooQuiet: return Color.white.opacity(0.45)
+        case .sufficient: return Color.blue.opacity(0.55)
+        case .clipping: return Color.red.opacity(0.65)
+        case .idle: return Color.primary.opacity(0.08)
+        }
+    }
+
+    private func barColor(for sample: WaveformSample) -> Color {
+        if isPaused || !isMicReady {
+            return Color.secondary.opacity(0.25)
+        }
+        switch sample.status {
+        case .idle:
+            return Color.secondary.opacity(0.28)
+        case .tooQuiet:
+            return Color.white
+        case .sufficient:
+            return Color.blue
+        case .clipping:
+            return Color.red
+        }
+    }
+
+    var body: some View {
+        let bars = symmetricBars
+        HStack(spacing: 6) {
+            HStack(alignment: .center, spacing: 2) {
+                ForEach(Array(bars.enumerated()), id: \.offset) { _, bar in
+                    let height: CGFloat = (isPaused || !isMicReady)
+                        ? 3.0
+                        : max(3.0, min(16.0, 3.0 + bar.sample.level * 13.0 * bar.taper))
+                    Capsule()
+                        .fill(barColor(for: bar.sample))
+                        .frame(width: 2.5, height: height)
+                }
+            }
+            .frame(height: 16)
+            .animation(.easeOut(duration: 0.06), value: monitor.samples)
+
+            HStack(spacing: 3) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 5, height: 5)
+                Text(statusText)
+                    .font(.system(size: 10, weight: monitor.currentStatus == .sufficient || monitor.currentStatus == .clipping ? .bold : .medium))
+                    .foregroundColor(statusColor)
+                    .fixedSize()
+            }
+            .frame(minWidth: 42, alignment: .leading)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(Color(NSColor.controlBackgroundColor).opacity(0.55))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(borderColor, lineWidth: 1)
+        )
+        .help("リアルタイム音声レベル（しきい値: \(Int(thresholdDB)) dB / 白:小声・青:十分・赤:大音量）")
     }
 }
 

@@ -408,6 +408,23 @@ Push-to-Talk 方式において最も頻発する問題は、「話し始めの�
 - **直前入力カードの洗練**:
   - `直前の入力` セクションをインセットカード＋認識プロバイダカプセルバッジ＋コピーボタンにリファインし、ワンタップコピーを直感的に提供。
 
+### 8.2 録音中ライブウェーブフォーム（オーディオビジュアライザー）仕様
+- **目的**:
+  - Push-to-Talk 発話中に、マイクから十分な音量の音声が入力されているかをユーザーがリアルタイムで目視確認できるようにする。
+- **配置場所**:
+  - `FloatingPreviewView` 下部アクションバーの `[コピー]` ボタンと `[挿入]` ボタンの中央スペースにコンパクト配置する（ウィンドウ高さを増やさず、録音中 `.liveRecording` および一時停止中 `.paused` のみ表示）。
+- **音声データ取得とパフォーマンス制約（不変制約）**:
+  - **追加の `AVAudioEngine` 起動禁止**: CoreAudio 競合やエラー `-10868` を避けるため、`LiveSpeechService.startImmediateCapture()` の既存マイクタップ（`installTap(onBus: 0, bufferSize: 1024, format: recordingFormat)`）から届く `AVAudioPCMBuffer` の RMS / Peak dB を軽量計算して供給する。
+  - **UI 再描画の分離**: 波形履歴および音量レベルは専用モデル `AudioWaveformMonitor`（`@MainActor ObservableObject`）に隔離し、`LiveWaveformView` のみが購読する。メインスレッドへの更新は約 28fps（35ms 間隔）にスロットリングし、`AutoScrollingTextView` への不要な再描画負荷を完全に防ぐ。
+- **ユーザー設定しきい値との 1:1 連動と音量判定表示（中央から左右対称展開）**:
+  - 波形バーは最新サンプルを中央に配置し、中央から左右へ対称に広がるリップル表現（計 20 本＝左右 10 本ずつのミラー構成）とする。
+  - `AppSettings.shared.audioThresholdDB` に固定オフセットを加えず 1:1 で連動し、バーの色・枠線・小型ステータス表示で音量状態を即時判別できるようにする：
+    - **待機中（無音: `< -52 dB` かつしきい値未満）**: 薄いグレーのフラットバー＋「待機中」
+    - **小声（`-52 dB` 以上かつしきい値未満 / 聞き取りにくい）**: **白（White）**表示＋「小声」（マイクには届いているが認識しきい値未満であることを明示）
+    - **十分な音量（しきい値以上かつ `< -3 dB`）**: **青（Blue）**で波形バーと枠線が鮮やかに発光＋「十分」（発話中のチラつき防止のため約 0.4 秒のホールド付き）
+    - **大音量 / クリップ付近（`>= -3 dB`）**: **赤（Red）**表示＋「大音量」
+    - **一時停止中（`.paused`）**: 波形をリセットしてフラット表示＋「停止中」
+
 ---
 
 ## 9. 単語登録（Vocabulary）および辞書データの永続化・保護設計
@@ -572,4 +589,37 @@ Push-to-Talk 方式において最も頻発する問題は、「話し始めの�
      - Whisper が発話途中の小文字（`we`）から文頭大文字（`We`）へ認識を更新した場合でも、大文字・小文字（Case-insensitive）を吸収して安全に末尾差分（`industry`）を抽出・連結できるよう `normalizeCharForMatch` を強化する。
   4. **英語Whisperプロンプトの初期化**:
      - 英語モード時（`language == "en"`）に Whisper プロンプトが `nil` となるのを防ぎ、英語認識と文末判定を支援するコンテキスト（`"This is English speech-to-text. Transcribe accurately with proper English punctuation."`）を設定する。
+
+### 10.12 自動ペーストにおける単一イベント配送と多重ポスト禁止の不変制約（Invariant Rule）
+- **発生メカニズムと背景**:
+  - 自動ペーストの空振りを防ごうとして、`postToPid`（対象アプリキュー）、`cgAnnotatedSessionEventTap`（セッション層）、`cghidEventTap`（HID層）などの複数の送信ルートを多層ブロードキャスト（二重・三重送信）すると、macOS のイベントディスパッチャによって同一アプリに複数の `Cmd + V` が配送され、1 回の音声入力でテキストが 2〜3 回重複して貼り付けられる重大なデグレが発生する。
+  - 同様に、クリップボードに対して `pasteboard.setString` と `pasteboard.writeObjects` を重複して実行すると、クリップボード変更通知（`changeCount`）が連続発火し、エディタやクリップボード監視ツール側で重複処理を誘発する。
+  - また、`keyUp.flags` を `[]`（空）にすると、Command 修飾キーの解除タイミングが崩れ、アプリ側で単独の `V` やキーリピートが誤認される。
+- **不変制約（Invariant Rules）**:
+  1. **キーストローク送信の単一ルート厳守（多層ブロードキャストの絶対禁止）**:
+     - `TextPasterService.simulatePasteKeystroke()` は、必ず単一のルート（`keyDown.post(tap: .cghidEventTap)` および `keyUp.post(tap: .cghidEventTap)`）のみを使用すること。`postToPid` や `cgAnnotatedSessionEventTap` を同時に呼び出す多層ポストは絶対禁止とする。
+  2. **`keyUp.flags` の `.maskCommand` 必須維持**:
+     - `keyUp.flags` には必ず `keyDown.flags` と同様に `.maskCommand` を設定すること（`[]` にしてはならない）。
+  3. **クリップボードへの単一書き込み（二重書き込み禁止）**:
+     - クリップボード更新は `pasteboard.writeObjects([item])` の単一呼び出しで行い、`pasteboard.setString` との重複呼び出しを行わないこと。
+  4. **機械的検証ガード（ソースコード不変条件テスト）**:
+     - ユニットテストにおいて `TextPasterService.swift` のソースコードを静的精査し、上記の禁止パターンが混入した場合はビルド・テストを即座に FAIL させてデグレを防止する。
+
+### 10.13 Push-to-Talk 物理修飾キー（Control等）の解放待機と macOS 14+ 協調アクティベーション
+- **発生メカニズムと背景（「入る時もある」の間欠障害の正体）**:
+  - Push-to-Talk（`Ctrl + Space`）では、ユーザーはキーを押し続けながら話し、発話終了時に手を離す。
+  - しかし、人間の手の動きとして `Space` キーを先に離し、`Control` キーに指がわずかに残る（10〜150ms 程度遅れて離す）ことが頻繁に発生する。
+  - 高速なクラウド認識（Groq等）や推敲完了によって、`Control` キーが物理的に離される前にペースト処理（`Cmd + V`）が発火すると、macOS の WindowServer はハードウェアの物理 `Control` 押下状態と合成イベントの `Command` を合算し、**`Ctrl + Cmd + V`** としてターゲットアプリ（Chrome PWA、ブラウザ、エディタ等）へ配送してしまう。
+  - アプリ側では `Ctrl + Cmd + V` はペースト（`Cmd + V`）と認識されないため、ペーストが完全に空振り（無視）される。一方、ユーザーが両手をパッと完全に離したタイミングでは純粋な `Cmd + V` が通りペーストが成功する。これが「入る時もある」という間欠的ペースト失敗の真因である。
+  - また、macOS 14+ ではフォーカス保護機構により、非アクティブな常駐アプリからの `app.activate()` は `NSApplication.shared.yieldActivation(to: app)` の協調譲渡を行わないと拒否される。さらに、すでに最前面にある対象アプリに対して無条件に `app.activate()` を呼ぶと、Chrome PWA（`app_mode_loader`）等で不要なフォーカス揺らぎが発生する。
+- **仕様と是正策**:
+  1. **物理修飾キー（Control/Option等）の解放同期（`waitForModifierKeysRelease`）**:
+     - 自動ペースト実行直前に `NSEvent.modifierFlags` を監視し、物理的な `Control` や `Option` が押されている場合は指が離れるまで最大 300ms 待機（ポーリング間隔 20ms）してからキーストロークを送信する。
+  2. **CGEventSource 抑制状態でのローカル物理イベント干渉遮断**:
+     - `TextPasterService` において、`CGEventSource` に `setLocalEventsFilterDuringSuppressionState([.permitLocalMouseEvents, .permitSystemDefinedEvents], state: .eventSuppressionStateSuppressionInterval)` を設定し、キーストローク合成中のハードウェアキー干渉を防止する。
+  3. **macOS 14+ フォーカス協調譲渡（`yieldActivation`）と不要な再アクティベートの抑制**:
+     - `FloatingPreviewController.activateTargetAppIfNeeded()` において、直前アプリがすでに最前面にある場合は無駄な `app.activate()` をスキップして 30ms の安定マージンのみを確保する。
+     - 最前面でない場合のみ、macOS 14+ で `NSApplication.shared.yieldActivation(to: app)` を呼んだ上で `app.activate()` を実行し、150ms 待機して確実にフォーカスを復元する。
+
+
 

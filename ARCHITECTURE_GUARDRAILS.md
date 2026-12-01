@@ -65,7 +65,24 @@
 
 ---
 
-## 5. 変更後の必須検証チェックリスト
+## 5. 自動ペーストとキーストローク送信の単一性（多重ペーストの絶対防止）
+
+### 🚨 厳禁事項
+1. **キーストローク送信の多層ブロードキャスト（二重・三重送信）の禁止**:
+   - `TextPasterService.simulatePasteKeystroke()` において、`postToPid`、`cgAnnotatedSessionEventTap`、`cghidEventTap` を同時に呼び出してはいけません。
+   - macOS のイベント配信機構により、同一アプリケーションが複数の `Cmd + V` を受信してテキストが 2 回・3 回と連続ペーストされる重大な重複バグを引き起こします。
+   - キーストロークは必ず単一のルート（`keyDown.post(tap: .cghidEventTap)` および `keyUp.post(tap: .cghidEventTap)`）のみで送信してください。
+
+2. **`keyUp.flags` の `.maskCommand` 必須維持**:
+   - `keyUp.flags` を `[]`（空）にしてはいけません。必ず `keyDown.flags` と同様に `.maskCommand` を設定してください。
+   - 空にすると Command 修飾キーの解除タイミングが崩れ、アプリ側で単独の `V` やキーリピートが誤認されます。
+
+3. **クリップボードへの二重書き込みの禁止**:
+   - `pasteboard.setString` と `pasteboard.writeObjects` を重複して呼び出してはいけません。必ず `writeObjects([item])` の単一書き込みとしてください。
+
+---
+
+## 6. 変更後の必須検証チェックリスト
 
 コード修正やリファクタリングを行った際は、コミット前に必ず以下の手順で実機確認を行ってください：
 

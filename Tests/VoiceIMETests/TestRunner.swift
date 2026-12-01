@@ -35,6 +35,8 @@ struct TestRunner {
         testImmediateCaptureAndLeadingVoicePreservation()
         testPushToTalkPauseAndResume()
         testSystemLogger()
+        testPasterServiceGuardrails()
+        testAudioWaveformMonitor()
 
         print("=== All Tests Passed Successfully! ===")
     }
@@ -1628,6 +1630,85 @@ struct TestRunner {
         assert(settings.hotkeyMainKeyDisplayString == "Q", "Main key display should be Q")
 
         print("  -> Push-to-Talk Pause and Resume passed!")
+    }
+
+    /// 自動ペーストおよびキーストローク多重送信防止ガードレール検証テスト
+    /// 今後のリファクタリングやコード最適化で、多層ブロードキャスト（postToPid, cgAnnotatedSessionEventTap等）や
+    /// クリップボード二重書き込み、Commandフラグ脱落が再混入するのを機械的に永久阻止する
+    static func testPasterServiceGuardrails() {
+        print("[TEST] TextPasterService Guardrails (多重ペースト・多層ポスト再発防止検証)...")
+
+        let projectRoot = URL(fileURLWithPath: #file)
+            .deletingLastPathComponent() // VoiceIMETests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // Project Root
+
+        let pasterFile = projectRoot.appendingPathComponent("Sources/VoiceIME/Services/TextPasterService.swift")
+        guard let content = try? String(contentsOf: pasterFile, encoding: .utf8) else {
+            assertionFailure("Failed to load TextPasterService.swift for guardrail audit")
+            return
+        }
+
+        // 1. 多層ポスト（多重送信）の禁止パターンの検証
+        assert(!content.contains("postToPid"), "GUARDRAIL VIOLATION: TextPasterService must NOT use postToPid (causes duplicate paste events). Use .cghidEventTap exclusively.")
+        assert(!content.contains("cgAnnotatedSessionEventTap"), "GUARDRAIL VIOLATION: TextPasterService must NOT broadcast to cgAnnotatedSessionEventTap simultaneously.")
+
+        // 2. keyUp 修飾キーの維持検証
+        assert(!content.contains("keyUp.flags = []"), "GUARDRAIL VIOLATION: keyUp.flags must preserve .maskCommand to prevent modifier key desync.")
+        assert(content.contains("keyUp.flags = .maskCommand"), "GUARDRAIL VIOLATION: keyUp.flags must be explicitly set to .maskCommand.")
+
+        // 3. クリップボード二重書き込み禁止検証
+        assert(!content.contains("pasteboard.setString("), "GUARDRAIL VIOLATION: TextPasterService must NOT use setString together with writeObjects (causes duplicate clipboard change events).")
+        assert(content.contains("pasteboard.writeObjects([item])"), "GUARDRAIL VIOLATION: TextPasterService must write clipboard items cleanly via writeObjects([item]).")
+
+        // 4. 正しい単一 HID ポストの存在検証
+        assert(content.contains("keyDown.post(tap: .cghidEventTap)"), "TextPasterService must post keyDown to .cghidEventTap")
+        assert(content.contains("keyUp.post(tap: .cghidEventTap)"), "TextPasterService must post keyUp to .cghidEventTap")
+
+        print("  -> TextPasterService Guardrails passed! (Single-route .cghidEventTap paste integrity verified)")
+    }
+
+    static func testAudioWaveformMonitor() {
+        print("[TEST] AudioWaveformMonitor (ライブウェーブフォーム音量判定・1:1しきい値連動検証)...")
+
+        // 1. ステータス分類の 1:1 しきい値連動チェック (固定オフセットなし)
+        let threshold: Float = -36.0
+        assert(AudioWaveformMonitor.classifyStatus(avgDB: -58.0, peakDB: -55.0, thresholdDB: threshold) == .idle, "Below -52dB should be idle")
+        assert(AudioWaveformMonitor.classifyStatus(avgDB: -42.0, peakDB: -38.0, thresholdDB: threshold) == .tooQuiet, "Between -52dB and threshold should be tooQuiet")
+        assert(AudioWaveformMonitor.classifyStatus(avgDB: -36.0, peakDB: -30.0, thresholdDB: threshold) == .sufficient, "At exact threshold should be sufficient")
+        assert(AudioWaveformMonitor.classifyStatus(avgDB: -20.0, peakDB: -10.0, thresholdDB: threshold) == .sufficient, "Normal speech should be sufficient")
+        assert(AudioWaveformMonitor.classifyStatus(avgDB: -8.0, peakDB: -2.5, thresholdDB: threshold) == .clipping, "Peak >= -3dB should be clipping")
+
+        // 2. 正規化レベル (0.0 ... 1.0) の単調増加・境界値チェック
+        assert(AudioWaveformMonitor.normalizedLevel(fromDB: -60.0) == 0.0, "-60dB should normalize to 0.0")
+        assert(AudioWaveformMonitor.normalizedLevel(fromDB: -80.0) == 0.0, "Clamped below -60dB should normalize to 0.0")
+        assert(AudioWaveformMonitor.normalizedLevel(fromDB: 0.0) == 1.0, "0dB should normalize to 1.0")
+        assert(AudioWaveformMonitor.normalizedLevel(fromDB: -20.0) > AudioWaveformMonitor.normalizedLevel(fromDB: -40.0), "Higher dB should normalize higher")
+
+        // 3. バー履歴のローリング維持と 0.40 秒ホールド動作チェック
+        let monitor = AudioWaveformMonitor()
+        assert(monitor.samples.count == AudioWaveformMonitor.barCount, "Initial bar count should match barCount")
+        assert(monitor.currentStatus == .idle, "Initial status should be idle")
+
+        monitor.appendLevel(avgDB: -22.0, peakDB: -15.0, thresholdDB: -36.0, now: 100.0)
+        assert(monitor.samples.count == AudioWaveformMonitor.barCount, "Bar count must stay fixed")
+        assert(monitor.samples.last?.status == .sufficient, "Latest bar should be sufficient")
+        assert(monitor.currentStatus == .sufficient, "Current status should be sufficient")
+
+        // 0.20秒後の無音フレームではホールドが効き .sufficient を維持
+        monitor.appendLevel(avgDB: -58.0, peakDB: -56.0, thresholdDB: -36.0, now: 100.20)
+        assert(monitor.currentStatus == .sufficient, "Sufficient status should hold within 0.40s")
+
+        // 0.45秒後の無音フレームでは .idle に戻る
+        monitor.appendLevel(avgDB: -58.0, peakDB: -56.0, thresholdDB: -36.0, now: 100.45)
+        assert(monitor.currentStatus == .idle, "Status should return to idle after hold window")
+
+        // リセット確認
+        monitor.reset()
+        assert(monitor.currentStatus == .idle, "Reset should restore idle")
+        assert(monitor.samples.allSatisfy { $0 == .silent }, "Reset should clear all bars to silent")
+
+        print("  -> AudioWaveformMonitor passed!")
     }
 }
 

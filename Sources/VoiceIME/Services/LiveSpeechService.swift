@@ -85,6 +85,9 @@ public final class LiveSpeechService: ObservableObject {
 
         self.isRunning = true
         self.hasReceivedFirstBuffer = false
+        AudioWaveformMonitor.shared.reset()
+
+        var lastWaveformUpdateTime: CFAbsoluteTime = 0.0
 
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak self] buffer, _ in
             guard let self = self else { return }
@@ -108,6 +111,21 @@ public final class LiveSpeechService: ObservableObject {
                     guard let self = self, self.isRunning else { return }
                     self.hasReceivedFirstBuffer = true
                     FloatingPreviewController.shared.setMicReady()
+                }
+            }
+
+            // リアルタイム波形ビジュアライザーへ音量レベルを供給（約 28fps にスロットリング）
+            let now = CFAbsoluteTimeGetCurrent()
+            if now - lastWaveformUpdateTime >= 0.035 {
+                lastWaveformUpdateTime = now
+                let levels = AudioWaveformMonitor.calculateLevels(from: buffer)
+                Task { @MainActor [weak self] in
+                    guard let self = self, self.isRunning else { return }
+                    AudioWaveformMonitor.shared.appendLevel(
+                        avgDB: levels.avgDB,
+                        peakDB: levels.peakDB,
+                        thresholdDB: AppSettings.shared.audioThresholdDB
+                    )
                 }
             }
 
@@ -547,6 +565,7 @@ public final class LiveSpeechService: ObservableObject {
             latestJaText = ""
             latestEnText = ""
             onTextUpdate = nil
+            AudioWaveformMonitor.shared.reset()
             NSLog("[VoiceIME] ⏹️ リアルタイム音声認識エンジン完全停止 (マイク解放完了)")
         }
     }

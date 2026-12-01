@@ -1332,26 +1332,49 @@ VoiceIME は、登録された APIキー（Groq / OpenAI / カスタムLLM）を
         let pasteDelay: Double = self.settings.isLLMRefinementActive ? 0.22 : 0.05
         DispatchQueue.main.asyncAfter(deadline: .now() + pasteDelay) { [weak self] in
             guard let self = self else { return }
-            // 直前アプリをアクティブ化し、フォーカスが確実に安定（120ms）してからペーストを実行
-            FloatingPreviewController.shared.activateTargetAppIfNeeded { [weak self] in
+            // 物理的な修飾キー（Control等）の解放を待機し、Ctrl+Cmd+V誤爆を防止
+            self.waitForModifierKeysRelease { [weak self] in
                 guard let self = self else { return }
-                self.paster.paste(text: text, restoreClipboard: self.settings.restoreClipboard) { [weak self] in
-                    Task { @MainActor [weak self] in
-                        guard let self = self else { return }
-                        self.phase = .idle
-                        self.statusMessage = completionMessage
-                        if autoHidePreview && self.settings.floatingPreviewEnabled {
-                            // ウィンドウに表示された最終文字列（語尾まで含む）とペーストされた文字列が100%一致していることを
-                            // ユーザーがしっかり目視確認できるよう、自動ペースト完了後も2.5秒間ウィンドウを表示維持する
-                            FloatingPreviewController.shared.customNotice = "✅ 自動入力完了 (+で維持)"
-                            FloatingPreviewController.shared.hideWithDelay(seconds: 2.5)
-                            NSLog("[VoiceIME] ✅ 入力完了・プレビューウィンドウ消去予約 (目視確認余韻2.5s)")
-                        } else {
-                            NSLog("[VoiceIME] ✅ ペースト試行完了（ウィンドウは保留維持）")
+                // 直前アプリをアクティブ化し、フォーカスが確実に安定してからペーストを実行
+                FloatingPreviewController.shared.activateTargetAppIfNeeded { [weak self] in
+                    guard let self = self else { return }
+                    self.paster.paste(text: text, restoreClipboard: self.settings.restoreClipboard) { [weak self] in
+                        Task { @MainActor [weak self] in
+                            guard let self = self else { return }
+                            self.phase = .idle
+                            self.statusMessage = completionMessage
+                            if autoHidePreview && self.settings.floatingPreviewEnabled {
+                                // ウィンドウに表示された最終文字列（語尾まで含む）とペーストされた文字列が100%一致していることを
+                                // ユーザーがしっかり目視確認できるよう、自動ペースト完了後も2.5秒間ウィンドウを表示維持する
+                                FloatingPreviewController.shared.customNotice = "✅ 自動入力完了 (+で維持)"
+                                FloatingPreviewController.shared.hideWithDelay(seconds: 2.5)
+                                NSLog("[VoiceIME] ✅ 入力完了・プレビューウィンドウ消去予約 (目視確認余韻2.5s)")
+                            } else {
+                                NSLog("[VoiceIME] ✅ ペースト試行完了（ウィンドウは保留維持）")
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    /// ホットキー等の物理修飾キー（ControlやOption等）が完全に指から離れるのを待機（最大300ms）
+    /// これにより、物理キーが押されたまま合成 Cmd+V が送られ Ctrl+Cmd+V に化けてペーストが失敗する現象を根絶
+    private func waitForModifierKeysRelease(completion: @escaping @MainActor () -> Void) {
+        let startTime = Date()
+        func check() {
+            let flags = NSEvent.modifierFlags
+            // Control, Option, Shift 等の修飾キーが押されているか確認（Commandはペーストに必要なので無視、それ以外を検査）
+            let hasLingeringModifiers = flags.contains(.control) || flags.contains(.option)
+            if !hasLingeringModifiers || Date().timeIntervalSince(startTime) > 0.3 {
+                completion()
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
+                    check()
+                }
+            }
+        }
+        check()
     }
 }

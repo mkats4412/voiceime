@@ -27,7 +27,7 @@ fi
 
 ---
 
-## 🛑 【絶対禁止】コードチェックで壊してはいけない 4 大保護領域
+## 🛑 【絶対禁止】コードチェックで壊してはいけない 5 大保護領域
 
 ### 1. CoreAudio / AVAudioEngine（マイク入力とストリーミング）
 * **禁止コード**: `engine.inputNode.auAudioUnit.setDeviceID(...)`
@@ -65,11 +65,21 @@ fi
 * **MCP モード (`--mcp`) の完全サイレント化**:
   * `voiceime --mcp` で起動される MCP サーバー時は、GUI（`AppState`）を初期化せず headless 実行し、ダイアログを絶対に表示させないこと。
 
+### 5. 自動ペーストとキーストローク送信の単一性（多重ペーストの絶対防止）
+* **キーストローク送信の多層ブロードキャスト（二重・三重送信）の禁止**:
+  * `TextPasterService.simulatePasteKeystroke()` において、`postToPid`、`cgAnnotatedSessionEventTap`、`cghidEventTap` を同時に呼び出してはいけません。
+  * 同一アプリが複数回 `Cmd + V` を受信し、1 回の音声入力でテキストが 2〜3 回連続ペーストされる重複バグを引き起こします。
+  * キーストロークは必ず単一のルート（`keyDown.post(tap: .cghidEventTap)` および `keyUp.post(tap: .cghidEventTap)`）のみで送信してください。
+* **`keyUp.flags` の `.maskCommand` 必須維持**:
+  * `keyUp.flags` を `[]`（空）にしてはいけません。必ず `keyDown.flags` と同様に `.maskCommand` を設定してください。
+* **クリップボードへの二重書き込みの禁止**:
+  * `pasteboard.setString` と `pasteboard.writeObjects` を重複して呼び出してはいけません。必ず `writeObjects([item])` の単一書き込みとしてください。
+
 ---
 
 ## 🔍 コード精査における 10 大チェック観点
 
-コードチェックを指示された際は、上記の 4 大保護領域を厳守した上で、以下の観点に沿ってコードを精査してください：
+コードチェックを指示された際は、上記の 5 大保護領域を厳守した上で、以下の観点に沿ってコードを精査してください：
 
 1. **メモリ管理・ポインタ安全性**
    - メモリリーク（解放漏れ、循環参照、`[weak self]` / ライフサイクル不備）

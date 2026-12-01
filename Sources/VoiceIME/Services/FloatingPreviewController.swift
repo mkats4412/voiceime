@@ -469,15 +469,24 @@ public final class FloatingPreviewController: ObservableObject {
             completion?()
             return
         }
-        NSLog("[VoiceIME] 🎯 ペースト前に対象作業アプリ [%@] を最前面化してフォーカス復元", app.localizedName ?? "")
-        if #available(macOS 14.0, *) {
-            app.activate()
+        let currentFront = NSWorkspace.shared.frontmostApplication
+        if currentFront?.bundleIdentifier != app.bundleIdentifier {
+            NSLog("[VoiceIME] 🎯 ペースト前に対象作業アプリ [%@] を最前面化してフォーカス復元", app.localizedName ?? "")
+            if #available(macOS 14.0, *) {
+                NSApplication.shared.yieldActivation(to: app)
+                app.activate()
+            } else {
+                app.activate(options: [.activateIgnoringOtherApps])
+            }
+            // macOS WindowServer によるウィンドウフォーカス切り替えが完了するのを確実に待つ (150ms)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                completion?()
+            }
         } else {
-            app.activate(options: [.activateIgnoringOtherApps])
-        }
-        // macOS WindowServer によるウィンドウフォーカス切り替えが完了するのを確実に待つ (150ms)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            completion?()
+            // すでに最前面の場合でも、キーストローク受け付けの安定マージン (30ms)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+                completion?()
+            }
         }
     }
 
@@ -525,6 +534,7 @@ public final class FloatingPreviewController: ObservableObject {
             if currentFrontApp?.bundleIdentifier != app.bundleIdentifier {
                 NSLog("[VoiceIME] 🚀 直前のアプリ [%@] をアクティブ化してフォーカスを復元", app.localizedName ?? "")
                 if #available(macOS 14.0, *) {
+                    NSApplication.shared.yieldActivation(to: app)
                     app.activate()
                 } else {
                     app.activate(options: [.activateIgnoringOtherApps])

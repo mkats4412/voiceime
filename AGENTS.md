@@ -18,7 +18,7 @@
 2. **完了報告への明記**: 完了報告には「`doc/SPEC.md` のどの項目を更新・追記したか」を明記する。
 3. **リファクタリング時の検証義務**: 仕様書（`doc/SPEC.md`）を照合し、仕様・制約の逸脱を防止する。
 
-### 厳守すべき 4 大保護領域
+### 厳守すべき 5 大保護領域
 1. **CoreAudio / AVAudioEngine**:
    - `engine.inputNode.auAudioUnit.setDeviceID` の呼び出しは絶対禁止（エラー `-10868` でクラッシュします）。
    - `inputNode.installTap` には必ず `inputNode.outputFormat(forBus: 0)` を渡すこと。
@@ -32,6 +32,10 @@
 4. **キーチェーン認証ガイダンス**:
    - アプリ差し替え後の初回起動時には「VoiceIME: macOS キーチェーン認証のご案内」モーダルを出し、起動時に事前認証（`warmUp`）を完了させること。
    - ただし `--mcp`（MCP サーバー）モードでは GUI を起動せず完全サイレント動作とすること。
+5. **自動ペーストとキーストローク送信の単一性（多重ペーストの絶対防止）**:
+   - `TextPasterService` において、`postToPid`、`cgAnnotatedSessionEventTap`、`cghidEventTap` 等の多層ブロードキャスト（二重・三重送信）は絶対禁止。必ず単一のルート（`keyDown.post(tap: .cghidEventTap)` および `keyUp.post(tap: .cghidEventTap)`）のみで送信すること。
+   - `keyUp.flags` には必ず `keyDown.flags` と同様に `.maskCommand` を設定し、空（`[]`）にしてはいけません。
+   - `NSPasteboard` への二重書き込み（`setString` と `writeObjects` の重複呼び出し）は禁止。必ず `writeObjects([item])` の単一書き込みとすること。
 
 ---
 

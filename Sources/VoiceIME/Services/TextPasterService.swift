@@ -95,6 +95,11 @@ public final class TextPasterService {
         let keyCode: CGKeyCode = 0x09
         // combinedSessionState を使用して物理キー（Control等）のHID残存干渉を排除
         let source = CGEventSource(stateID: .combinedSessionState)
+        // 合成イベント送信中のハードウェア物理修飾キー（Control等）の漏れ込みを明示的に抑制
+        source?.setLocalEventsFilterDuringSuppressionState(
+            [.permitLocalMouseEvents, .permitSystemDefinedEvents],
+            state: .eventSuppressionStateSuppressionInterval
+        )
 
         guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
               let keyUp = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
